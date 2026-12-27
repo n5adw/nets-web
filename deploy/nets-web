@@ -1,0 +1,68 @@
+#!/bin/bash
+# nets-web admin command. Installed to /usr/local/sbin/nets-web by deploy/install.sh.
+set -euo pipefail
+
+APP=/opt/nets-web/server.py
+ENVFILE=/etc/nets-web/nets-web.env
+BACKUPS=/var/backups/nets-web
+
+usage() {
+  cat <<'U'
+Usage: sudo nets-web COMMAND
+
+  create-admin CALL [NAME]   make the first admin account; prints a temporary password
+  make-admin CALL            give an existing account admin rights
+  reset-password CALL        set a temporary password and sign the account out
+  list-users                 list accounts
+  backup                     back up the database now
+  list-backups               show saved backups
+  restore FILE               replace the database with a backup
+  status                     show whether the service is running
+U
+}
+
+[[ $# -ge 1 ]] || { usage; exit 1; }
+case "$1" in -h|--help|help) usage; exit 0 ;; esac
+[[ $EUID -eq 0 ]] || { echo "Please run with sudo."; exit 1; }
+
+export NETS_DB=/var/lib/nets-web/nets.db
+set -a
+# shellcheck disable=SC1090
+. "$ENVFILE"
+set +a
+cd /
+as_app() { runuser -u nets-web -- /usr/bin/python3 "$APP" "$@"; }
+
+case "$1" in
+  create-admin|make-admin|reset-password|list-users)
+    as_app "$@" ;;
+  backup)
+    systemctl start nets-web-backup.service || { journalctl -u nets-web-backup -n 10 --no-pager; exit 1; }
+    echo "Saved $(ls -1 "$BACKUPS"/nets-*.db | tail -n 1)" ;;
+  list-backups)
+    ls -lh "$BACKUPS" ;;
+  restore)
+    [[ $# -eq 2 && -f "$2" ]] || { echo "Usage: sudo nets-web restore FILE (full path)"; exit 1; }
+    new="$NETS_DB.restore"
+    trap 'rm -f "$new"' EXIT
+    install -o nets-web -g nets-web -m 0600 "$2" "$new"
+    as_app check "$new" >/dev/null
+    read -r -p "Replace the live database with $2? Type yes: " answer
+    [[ "$answer" == yes ]] || { echo "Nothing changed."; exit 1; }
+    systemctl stop nets-web
+    if [[ -f "$NETS_DB" ]]; then
+      # Fold in recent writes, then set the current database aside.
+      runuser -u nets-web -- /usr/bin/python3 -c 'import sqlite3,sys; sqlite3.connect(sys.argv[1]).execute("PRAGMA wal_checkpoint(TRUNCATE)")' "$NETS_DB" || true
+      old="$BACKUPS/before-restore-$(date +%Y%m%d-%H%M%S).db"
+      mv "$NETS_DB" "$old"
+      echo "The previous database was kept as $old"
+    fi
+    rm -f "$NETS_DB-wal" "$NETS_DB-shm"
+    mv "$new" "$NETS_DB"
+    systemctl start nets-web
+    echo "Restored." ;;
+  status)
+    systemctl --no-pager status nets-web || true
+    systemctl --no-pager list-timers nets-web-backup.timer ;;
+  *) usage; exit 1 ;;
+esac

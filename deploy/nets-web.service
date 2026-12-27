@@ -1,0 +1,36 @@
+[Unit]
+Description=nets-web live net logger
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nets-web
+Group=nets-web
+WorkingDirectory=/opt/nets-web
+Environment=PYTHONUNBUFFERED=1
+Environment=NETS_DB=/var/lib/nets-web/nets.db
+EnvironmentFile=/etc/nets-web/nets-web.env
+ExecStart=/usr/bin/python3 /opt/nets-web/server.py
+StateDirectory=nets-web
+StateDirectoryMode=0750
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

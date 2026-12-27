@@ -1,0 +1,46 @@
+# Database and data
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+data/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.htpasswd
+
+# Logs and backups
+*.log
+logs/
+*.bak
+*.bak-*
+*.backup
+*~
+backups/
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+
+# Python / Node
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+node_modules/
+
+# Editor / OS
+.vscode/
+.idea/
+.claude/
+.DS_Store
+
+# Local test leftovers
+*.restore
+*.partial

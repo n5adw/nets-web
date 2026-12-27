@@ -1,0 +1,19 @@
+[Unit]
+Description=Back up the nets-web database
+
+[Service]
+Type=oneshot
+User=nets-web
+Group=nets-web
+Environment=NETS_DB=/var/lib/nets-web/nets.db
+Environment=NETS_BACKUP_KEEP=14
+EnvironmentFile=/etc/nets-web/nets-web.env
+ExecStart=/usr/bin/python3 /opt/nets-web/server.py backup /var/backups/nets-web ${NETS_BACKUP_KEEP}
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nets-web /var/backups/nets-web
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+UMask=0077
