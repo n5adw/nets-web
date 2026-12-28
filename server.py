@@ -33,7 +33,7 @@ except ImportError:  # pragma: no cover
 # ----------------------------------------------------------------------------
 # Configuration
 # ----------------------------------------------------------------------------
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOST = os.environ.get("NETS_HOST", "127.0.0.1")
 PORT = int(os.environ.get("NETS_PORT", "8091"))
@@ -61,6 +61,7 @@ LOOKUP_URL = os.environ.get("NETS_LOOKUP_URL", "https://callook.info/{}/json")
 SESSION_DAYS = 30
 STALE_NET_HOURS = 12
 CHAT_KEEP = 150
+NOTE_MAX = 500
 COOKIE = "nets_session"
 
 STATUSES = ["general", "emergency", "short", "mobile", "traffic", "relay", "qrp", "announce"]
@@ -136,6 +137,7 @@ CREATE TABLE IF NOT EXISTS requests(
   note TEXT, created REAL NOT NULL, state TEXT NOT NULL DEFAULT 'pending');
 CREATE INDEX IF NOT EXISTS requests_net ON requests(net_id);
 CREATE TABLE IF NOT EXISTS lookups(callsign TEXT PRIMARY KEY, data TEXT NOT NULL, fetched REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 """
 
 
@@ -425,6 +427,20 @@ def close_net(net_id):
         mutes.pop(net_id, None)
     broker.publish(net_id, "closed", {})
     changed(net_id)
+
+
+def delete_net(net_id):
+    """Remove a net and, through the foreign keys, its roster and requests."""
+    with db.lock:
+        # Remember the highest number ever used so a deleted net's address is never given to a new net.
+        db.run("INSERT INTO meta(key,value) VALUES('last_net',?) "
+               "ON CONFLICT(key) DO UPDATE SET value=MAX(value,excluded.value)", (net_id,))
+        db.run("DELETE FROM nets WHERE id=?", (net_id,))
+    with chat_lock:
+        chats.pop(net_id, None)
+        mutes.pop(net_id, None)
+    broker.publish(net_id, "deleted", {})
+    broker.publish(0, "changed", {"net": net_id})
 
 
 # ----------------------------------------------------------------------------
@@ -769,7 +785,9 @@ class Handler(BaseHTTPRequestHandler):
         if not name:
             raise ApiError(400, "Give the net a name.")
         mode = d.get("mode") if d.get("mode") in MODES else "FM"
-        nid = db.run("INSERT INTO nets(name,freq,mode,offset,tone,ncs_id,ncs_call,started) VALUES(?,?,?,?,?,?,?,?)",
+        nid = db.run("INSERT INTO nets(id,name,freq,mode,offset,tone,ncs_id,ncs_call,started) VALUES("
+                     "1+MAX((SELECT COALESCE(MAX(id),0) FROM nets),"
+                     "COALESCE((SELECT value FROM meta WHERE key='last_net'),0)),?,?,?,?,?,?,?,?)",
                      (name, clean(d.get("freq"), 24), mode, clean(d.get("offset"), 24), clean(d.get("tone"), 24),
                       u["id"], u["callsign"], now_ts()))
         changed(nid)
@@ -786,6 +804,13 @@ class Handler(BaseHTTPRequestHandler):
     def api_net_close(self, qs, nid):
         _, n = self.ncs_net(int(nid))
         close_net(n["id"])
+        self.json(200, {"ok": True})
+
+    def api_net_delete(self, qs, nid):
+        u = self.need_admin()
+        n = self.get_net(int(nid))
+        delete_net(n["id"])
+        log.info("net %s (%s) deleted by %s", n["id"], n["name"], u["callsign"])
         self.json(200, {"ok": True})
 
     def _add_entry(self, net_id, call, name, location, grid, opclass, statuses, note):
@@ -817,12 +842,16 @@ class Handler(BaseHTTPRequestHandler):
         self.json(200, {"ok": True, "id": eid})
 
     def api_entry_action(self, qs, nid, eid):
-        _, n = self.ncs_net(int(nid))
+        d = self.body()
+        action = d.get("action")
+        n = self.get_net(int(nid))
+        if action == "remove" and n["status"] != "open":
+            self.need_admin()  # past logs: admins only
+        else:
+            _, n = self.ncs_net(int(nid))
         e = db.one("SELECT * FROM entries WHERE id=? AND net_id=?", (int(eid), n["id"]))
         if not e:
             raise ApiError(404, "That station isn't on the roster.")
-        d = self.body()
-        action = d.get("action")
         t = now_ts()
         if action == "done":
             db.run("UPDATE entries SET state='done', done=? WHERE id=?", (t, e["id"]))
@@ -848,7 +877,10 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "edit":
             db.run("UPDATE entries SET name=?, location=?, statuses=?, note=? WHERE id=?",
                    (clean(d.get("name"), 80), clean(d.get("location"), 80),
-                    json.dumps(norm_statuses(d.get("statuses"))), clean(d.get("note"), 200), e["id"]))
+                    json.dumps(norm_statuses(d.get("statuses"))),
+                    clean(d["note"], NOTE_MAX) if "note" in d else e["note"], e["id"]))
+        elif action == "note":
+            db.run("UPDATE entries SET note=? WHERE id=?", (clean(d.get("note"), NOTE_MAX), e["id"]))
         elif action == "remove":
             db.run("DELETE FROM entries WHERE id=?", (e["id"],))
             if n["talking"] == e["id"]:
@@ -1068,6 +1100,7 @@ ROUTES = [(m, re.compile("^" + p + "$"), f) for m, p, f in [
     ("GET", A + r"/nets/(\d+)/events", Handler.api_events),
     ("GET", A + r"/nets/(\d+)/export\.csv", Handler.api_export),
     ("POST", A + r"/nets/(\d+)/close", Handler.api_net_close),
+    ("POST", A + r"/nets/(\d+)/delete", Handler.api_net_delete),
     ("POST", A + r"/nets/(\d+)/entries", Handler.api_entry_add),
     ("POST", A + r"/nets/(\d+)/entries/(\d+)", Handler.api_entry_action),
     ("POST", A + r"/nets/(\d+)/requests", Handler.api_request_add),

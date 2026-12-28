@@ -9,12 +9,14 @@ Net control starts a net and logs stations as they check in. Everyone else watch
 ## Features
 
 - **Live roster.** Add, edit and remove stations, show who is talking, mark turns done, and put stations back in line.
+- **Notes as you go.** Type a note beside any station, before or after its turn. It saves by itself.
 - **Queue order.** Emergency first, then Short Time, then first come, first served.
 - **Check-in types.** General, Emergency, Short Time, Mobile, Traffic, Relay, Portable/QRP and Announcement.
 - **Callsign lookup.** Fills in name, city and state, grid and license class from [callook.info](https://callook.info) (US licenses).
 - **Check-in requests.** Anyone can ask to check in without an account. Net control accepts or dismisses each one.
 - **Live chat.** Never saved. Net control can delete messages and mute people.
-- **Accounts for net control.** US operators register with their callsign. An admin can add anyone else.
+- **Two roles.** Any account can start a net and manage its own roster. Admins can also manage any net, delete nets, remove stations from past logs, and manage accounts.
+- **Accounts.** US operators register with their callsign. An admin can add anyone else.
 - **Public logs.** CSV export and print, with times in the viewer's time zone.
 
 An open net is closed automatically once it is 12 hours old.

@@ -32,3 +32,4 @@ CREATE INDEX requests_net ON requests(net_id);
 
 CREATE TABLE lookups(callsign TEXT PRIMARY KEY, data TEXT NOT NULL, fetched REAL NOT NULL);
 
+CREATE TABLE meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);

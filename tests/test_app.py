@@ -48,7 +48,7 @@ class Base(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         t = cls.tmp.name
-        for call in ("T1AA", "T2BB"):
+        for call in ("T1AA", "T2BB", "T6FF"):
             with open(os.path.join(t, call + ".json"), "w") as f:
                 json.dump({"status": "VALID", "name": "TEST OPERATOR", "address": {"line2": "TESTVILLE, TX 00000"},
                            "location": {"gridsquare": "AA00aa"}, "current": {"operClass": "EXTRA"}}, f)
@@ -138,9 +138,51 @@ class AtRoot(Base):
         self.assertIn("'@SUM(A1)", csv)
         self.assertIn("Testville, TX", csv)
 
+        # Notes can be changed after the station's turn is done; edit leaves them alone.
+        eid = ncs(f"/api/nets/{nid}")[1]["entries"][0]["id"]
+        entry = f"/api/nets/{nid}/entries/{eid}"
+        self.assertEqual(ncs(entry, {"action": "done"})[0], 200)
+        self.assertEqual(guest(entry, {"action": "note", "note": "x"})[0], 401)
+        self.assertEqual(ncs(entry, {"action": "note", "note": "late\nnote"})[0], 200)
+        self.assertEqual(ncs(entry, {"action": "edit", "name": "New", "statuses": []})[0], 200)
+        got = guest(f"/api/nets/{nid}")[1]["entries"][0]
+        self.assertEqual((got["note"], got["name"], got["state"]), ("late note", "New", "done"))
+
+        # Net control can remove a station from their own live net.
+        extra = ncs(f"/api/nets/{nid}/entries", {"callsign": "T3CC"})[1]["id"]
+        self.assertEqual(ncs(f"/api/nets/{nid}/entries/{extra}", {"action": "remove"})[0], 200)
+
         ncs(f"/api/nets/{nid}/close", {})
         time.sleep(0.3)
         self.assertLessEqual({"changed", "chat", "closed"}, set(events))
+
+    def test_delete_is_admin_only(self):
+        temp = re.search(r"password: (\S+)", self.cli("create-admin", "T8YY")).group(1)
+        adm, ncs, guest = Client(self.url), Client(self.url), Client(self.url)
+        adm("/api/login", {"callsign": "T8YY", "password": temp})
+        adm("/api/account/password", {"old": temp, "new": "a-new-password"})
+        self.assertEqual(ncs("/api/register", {"callsign": "T6FF", "password": "long-enough"})[0], 200)
+        nid = ncs("/api/nets", {"name": "Old"})[1]["id"]
+        one, two = (ncs(f"/api/nets/{nid}/entries", {"callsign": c})[1]["id"] for c in ("T4DD", "T5EE"))
+        ncs(f"/api/nets/{nid}/close", {})
+
+        # Past logs: not even the net's own net control can change them.
+        for who, status in ((guest, 401), (ncs, 403)):
+            self.assertEqual(who(f"/api/nets/{nid}/delete", {})[0], status)
+            self.assertEqual(who(f"/api/nets/{nid}/entries/{one}", {"action": "remove"})[0], status)
+        self.assertEqual(adm(f"/api/nets/{nid}/entries/{one}", {"action": "done"})[0], 409)
+        self.assertEqual(adm(f"/api/nets/{nid}/entries/{one}", {"action": "remove"})[0], 200)
+        self.assertEqual([e["id"] for e in guest(f"/api/nets/{nid}")[1]["entries"]], [two])
+
+        self.assertEqual(adm(f"/api/nets/{nid}/delete", {})[0], 200)
+        self.assertEqual(guest(f"/api/nets/{nid}")[0], 404)
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM entries WHERE net_id=?", (nid,)).fetchone()[0], 0)
+        c.close()
+        # The number isn't reused, so old links can't open a different net. Live nets can be deleted too.
+        new = ncs("/api/nets", {"name": "New"})[1]["id"]
+        self.assertGreater(new, nid)
+        self.assertEqual(adm(f"/api/nets/{new}/delete", {})[0], 200)
 
     def test_cross_site_post_refused(self):
         c = Client(self.url)

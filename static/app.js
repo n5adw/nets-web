@@ -91,6 +91,7 @@ async function api(path, body) {
   const opt = { credentials: 'same-origin', headers: {} };
   if (body !== undefined) {
     opt.method = 'POST';
+    opt.keepalive = true;   // let a note finish saving if the page is closed
     opt.headers = { 'Content-Type': 'application/json', 'X-Nets': '1' };
     opt.body = JSON.stringify(body);
   }
@@ -201,6 +202,12 @@ function liveStream(netId, handlers) {
   onCleanup(() => { stopped = true; if (es) es.close(); document.removeEventListener('visibilitychange', onVis); });
 }
 
+async function deleteNet(n, btn) {
+  const count = n.total === 1 ? '1 check-in' : `${n.total} check-ins`;
+  if (!confirm(`Delete "${n.name}" and its ${count}?${n.status === 'open' ? ' This net is live now.' : ''} This can't be undone.`)) return false;
+  return act(() => api(`/nets/${n.id}/delete`, {}), btn);
+}
+
 /* ---------- home ---------- */
 async function viewHome(app) {
   header([['Nets']]);
@@ -262,7 +269,8 @@ async function viewHome(app) {
           h('span', { style: 'color:var(--text2)' }, [n.mode, n.tone].filter(Boolean).join(' · '))),
         h('div', { class: 'meta' }, h('span', {}, 'NCS ', h('b', { class: 'mono' }, n.ncs)), h('span', {}, h('b', {}, n.total), ' check-ins'),
           h('span', {}, h('b', { style: 'color:var(--amber-t)' }, n.waiting), ' waiting'), h('span', {}, h('b', {}, n.watching), ' watching')),
-        h('a', { class: 'btn btn-amber', href: `${BASE}/net/${n.id}`, 'data-link': true }, me && me.callsign === n.ncs ? 'Open as net control' : 'Open net'));
+        h('a', { class: 'btn btn-amber', href: `${BASE}/net/${n.id}`, 'data-link': true }, me && me.callsign === n.ncs ? 'Open as net control' : 'Open net'),
+        me && me.is_admin ? h('button', { class: 'btn btn-danger', onclick: async (ev) => { if (await deleteNet(n, ev.currentTarget)) load(); } }, icon('trash', 14), 'Delete net') : null);
     }) : [h('p', { class: 'empty' }, 'No nets on the air right now.')]));
     recentBody.replaceChildren(...(d.recent.length ? d.recent.map((n) => h('tr', {},
       h('th', { scope: 'row', style: 'font-weight:600' }, h('a', { href: `${BASE}/log/${n.id}`, 'data-link': true, style: 'color:var(--text);text-decoration:none' }, n.name)),
@@ -272,7 +280,8 @@ async function viewHome(app) {
       h('td', { class: 'mono' }, n.total),
       h('td', {}, h('div', { class: 'row', style: 'gap:12px;font-size:13px' },
         h('a', { href: `${BASE}/log/${n.id}`, 'data-link': true }, 'View'),
-        h('a', { href: `${BASE}/api/nets/${n.id}/export.csv?tz=${encodeURIComponent(tzName())}` }, 'CSV'))))) :
+        h('a', { href: `${BASE}/api/nets/${n.id}/export.csv?tz=${encodeURIComponent(tzName())}` }, 'CSV'),
+        me && me.is_admin ? h('button', { class: 'linkbtn danger', 'aria-label': `Delete ${n.name}`, onclick: async (ev) => { if (await deleteNet(n, ev.currentTarget)) load(); } }, 'Delete') : null)))) :
       [h('tr', {}, h('td', { colspan: '6', class: 'empty' }, 'No closed nets yet.'))]));
   }
   renderSide();
@@ -314,6 +323,11 @@ function viewLog(app, st) {
   header([['Nets', BASE + '/'], [n.name + ' (log)']]);
   document.title = `${n.name} log · ${SITE}`;
   const entries = [...st.entries].sort((a, b) => new Date(a.added) - new Date(b.added));
+  const admin = me && me.is_admin;
+  const removeEntry = (e) => async (ev) => {
+    if (!confirm(`Remove ${e.callsign} from this log? This can't be undone.`)) return;
+    if (await act(() => api(`/nets/${n.id}/entries/${e.id}`, { action: 'remove' }), ev.currentTarget)) route();
+  };
   app.replaceChildren(h('div', { class: 'page narrow stack' },
     h('section', { class: 'card pad netinfo' },
       h('div', { class: 'stack', style: 'gap:6px' },
@@ -327,18 +341,22 @@ function viewLog(app, st) {
         h('div', { class: 'stat' }, h('b', {}, st.counts.total), h('span', { class: 'sub' }, 'Check-ins')),
         h('div', { class: 'row noprint' },
           h('button', { class: 'btn', onclick: () => window.print() }, 'Print / Save as PDF'),
-          h('a', { class: 'btn', href: `${BASE}/api/nets/${n.id}/export.csv?tz=${encodeURIComponent(tzName())}` }, 'Download CSV')))),
+          h('a', { class: 'btn', href: `${BASE}/api/nets/${n.id}/export.csv?tz=${encodeURIComponent(tzName())}` }, 'Download CSV'),
+          admin ? h('button', { class: 'btn btn-danger', onclick: async (ev) => { if (await deleteNet({ ...n, total: st.counts.total }, ev.currentTarget)) { toast('Net deleted.'); go(BASE + '/'); } } }, icon('trash', 14), 'Delete net') : null))),
     h('section', { class: 'card', style: 'overflow:hidden' }, h('div', { class: 'tbl-wrap' }, h('table', { class: 't' },
-      h('thead', {}, h('tr', {}, ['#', 'Callsign', 'Name', 'Location', 'Check-in type', 'Checked in', 'Turn done', 'Re-checks'].map((c) => h('th', { scope: 'col' }, c)))),
+      h('thead', {}, h('tr', {}, ['#', 'Callsign', 'Name', 'Location', 'Check-in type', 'Checked in', 'Turn done', 'Re-checks', 'Notes'].map((c) => h('th', { scope: 'col' }, c)),
+        admin ? h('th', { scope: 'col', class: 'noprint' }, 'Remove') : null)),
       h('tbody', {}, entries.length ? entries.map((e, i) => h('tr', {},
         h('td', { class: 'mono sub' }, i + 1),
         h('th', { scope: 'row' }, qrz(e.callsign)),
-        h('td', {}, e.name, e.note ? h('div', { class: 'note' }, e.note) : null),
+        h('td', {}, e.name),
         h('td', {}, e.location, e.grid ? h('span', { class: 'sub' }, ' · ' + e.grid) : null),
         h('td', {}, badges(e.statuses)),
         h('td', { class: 'mono' }, fmtTime(e.added)),
         h('td', { class: 'mono' }, fmtTime(e.done) || '—'),
-        h('td', { class: 'mono' }, e.rechecks || ''))) : h('tr', {}, h('td', { colspan: '8', class: 'empty' }, 'No stations checked in.'))))))));
+        h('td', { class: 'mono' }, e.rechecks || ''),
+        h('td', { class: 'note' }, e.note),
+        admin ? h('td', { class: 'noprint' }, h('button', { class: 'btn btn-icon btn-danger', 'aria-label': `Remove ${e.callsign}`, title: 'Remove from this log', onclick: removeEntry(e) }, icon('trash', 14))) : null)) : h('tr', {}, h('td', { colspan: admin ? '10' : '9', class: 'empty' }, 'No stations checked in.'))))))));
 }
 
 function viewLive(app, id, st) {
@@ -359,8 +377,10 @@ function viewLive(app, id, st) {
     h('a', { class: 'btn', href: `${BASE}/api/nets/${id}/export.csv?tz=${encodeURIComponent(tzName())}` }, 'Export CSV'),
     h('button', {
       class: 'btn btn-danger', onclick: async (e) => {
+        const btn = e.currentTarget;
         if (!confirm('Close this net? The roster is saved to the log and the chat is cleared.')) return;
-        await act(() => api(`/nets/${id}/close`, {}), e.currentTarget);
+        await saveNotes();
+        await act(() => api(`/nets/${id}/close`, {}), btn);
       },
     }, 'Close net'));
   const infoCard = h('section', { class: 'card pad netinfo' },
@@ -545,8 +565,71 @@ function viewLive(app, id, st) {
     msgs.scrollTop = msgs.scrollHeight;
   }
 
+  /* --- roster notes ---
+     Each station keeps one <tr> and one note box for as long as it is on the roster, so a live
+     update never replaces the box net control is typing in. */
+  const rows = new Map();   // entry id -> { tr, cell, box, saved, ... }
+  function noteRow(e) {
+    let r = rows.get(e.id);
+    if (r && r.editable === ncs) return r;
+    r = { tr: h('tr'), cell: h('td', { class: 'c-note' }), editable: ncs, saved: e.note, timer: 0, busy: null };
+    rows.set(e.id, r);
+    r.tr.append(r.cell);
+    if (!ncs) return r;
+    r.box = h('textarea', { class: 'inp notebox', rows: '1', maxlength: '500', placeholder: 'Add a note', 'aria-label': `Notes for ${e.callsign}`, value: e.note });
+    r.state = h('span', { class: 'notestate', role: 'status' });
+    r.dirty = () => r.box.value.trim() !== r.saved;
+    r.save = () => {
+      clearTimeout(r.timer);
+      if (r.busy) return r.busy;
+      if (!r.dirty()) return Promise.resolve();
+      r.busy = (async () => {
+        let ok = true;
+        while (ok && r.dirty()) {   // typed more while saving? save again
+          const v = r.box.value.trim();
+          r.state.textContent = 'Saving…';
+          ok = await act(() => api(`/nets/${id}/entries/${e.id}`, { action: 'note', note: v }));
+          if (ok) r.saved = v;
+        }
+        r.state.textContent = ok ? 'Saved' : 'Not saved';
+        r.state.classList.toggle('err', !ok);
+        r.busy = null;
+      })();
+      return r.busy;
+    };
+    r.box.addEventListener('input', () => { r.state.textContent = ''; clearTimeout(r.timer); r.timer = setTimeout(r.save, 800); });
+    r.box.addEventListener('blur', () => r.save());
+    r.box.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); r.box.blur(); } });
+    r.cell.append(r.box, r.state);
+    return r;
+  }
+  const saveNotes = () => Promise.all([...rows.values()].map((r) => r.save && r.save()));
+  const onHide = () => { if (document.visibilityState === 'hidden') saveNotes(); };
+  document.addEventListener('visibilitychange', onHide);
+  onCleanup(() => { document.removeEventListener('visibilitychange', onHide); saveNotes(); });
+
+  function forget(k, r) { clearTimeout(r.timer); r.save = () => Promise.resolve(); rows.delete(k); }
+
+  function renderRoster(entries, talking) {
+    const ids = new Set(entries.map((e) => e.id));
+    for (const [k, r] of rows) if (!ids.has(k)) forget(k, r);
+    const trs = entries.map((e, i) => entryRow(e, i, talking));
+    const held = trs.findIndex((tr) => tr.contains(document.activeElement) && document.activeElement.matches('.notebox'));
+    if (held < 0) {
+      tbody.replaceChildren(...(trs.length ? trs
+        : [h('tr', {}, h('td', { colspan: ncs ? '8' : '7', class: 'empty' }, ncs ? 'No stations yet. Add the first one above.' : 'No stations checked in yet.'))]));
+      return;
+    }
+    // Someone is typing in this row: leave it in place and move the others around it.
+    const keep = new Set(trs);
+    [...tbody.children].forEach((tr) => { if (!keep.has(tr)) tr.remove(); });
+    trs[held].before(...trs.slice(0, held));
+    trs[held].after(...trs.slice(held + 1));
+  }
+
   /* --- render state --- */
   function entryRow(e, i, talking) {
+    const r = noteRow(e);
     const active = e.state !== 'done';
     const isTalk = talking === e.id;
     const cls = [isTalk ? 'talking' : '', active && e.statuses.includes('emergency') ? 'em' : '', !active ? 'done' : ''].join(' ').trim();
@@ -569,34 +652,37 @@ function viewLive(app, id, st) {
         class: 'btn btn-icon btn-danger', 'aria-label': `Remove ${e.callsign}`, title: 'Remove from roster',
         onclick: (ev) => { if (confirm(`Remove ${e.callsign} from the roster?`)) doAct('remove')(ev); },
       }, icon('trash', 14))));
-    return h('tr', { class: cls },
+    if (!ncs) r.cell.replaceChildren(h('span', { class: 'note' }, e.note));
+    else if (!r.dirty() && !r.busy && e.note !== r.saved) { r.saved = e.note; r.box.value = e.note; }
+    r.tr.className = cls;
+    while (r.tr.firstChild !== r.cell) r.tr.firstChild.remove();
+    r.cell.before(...[
       h('td', { class: 'mono sub c-num' }, i + 1),
       h('th', { scope: 'row' }, qrz(e.callsign)),
-      h('td', {}, h('div', { class: 'stack', style: 'gap:1px' },
+      h('td', { class: 'c-name' }, h('div', { class: 'stack', style: 'gap:1px' },
         h('span', {}, e.name || h('span', { class: 'sub' }, '—')),
-        e.location || e.grid ? h('span', { class: 'sub' }, [e.location, e.grid].filter(Boolean).join(' · ')) : null,
-        e.note ? h('span', { class: 'note' }, e.note) : null)),
-      h('td', {}, badges(e.statuses)),
+        e.location || e.grid ? h('span', { class: 'sub' }, [e.location, e.grid].filter(Boolean).join(' · ')) : null)),
+      h('td', { class: 'c-type' }, badges(e.statuses)),
       h('td', { class: 'mono sub c-in' }, h('span', { class: 'lbl' }, 'In'), fmtTime(e.added)),
       h('td', { class: 'c-turn' }, turn),
-      acts);
+      acts].filter(Boolean));
+    return r.tr;
   }
 
   function editEntry(e) {
     const name = h('input', { class: 'inp', maxlength: 80, value: e.name });
     const loc = h('input', { class: 'inp', maxlength: 80, value: e.location });
-    const note = h('input', { class: 'inp', maxlength: 200, value: e.note });
     const chips = chipPicker(e.statuses);
     const save = h('button', { class: 'btn btn-amber', type: 'submit' }, 'Save');
     const dlg = h('dialog', { 'aria-label': `Edit ${e.callsign}` }, h('form', {
       onsubmit: async (ev) => {
         ev.preventDefault();
-        const r = await act(() => api(`/nets/${id}/entries/${e.id}`, { action: 'edit', name: name.value, location: loc.value, note: note.value, statuses: chips.get() }), save);
+        const r = await act(() => api(`/nets/${id}/entries/${e.id}`, { action: 'edit', name: name.value, location: loc.value, statuses: chips.get() }), save);
         if (r) dlg.close();
       },
     },
     h('h2', { class: 't2' }, 'Edit ', h('span', { class: 'mono' }, e.callsign)),
-    field('Name', name), field('Location', loc), field('Note', note),
+    field('Name', name), field('Location', loc),
     h('div', { class: 'stack', style: 'gap:6px' }, h('span', { class: 'sub' }, 'Check-in type'), chips.el),
     h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, 'Cancel'), save)));
     dlg.addEventListener('close', () => dlg.remove());
@@ -646,10 +732,9 @@ function viewLive(app, id, st) {
         r.state === 'accepted' ? icon('check', 13) : null, ` ${r.callsign} — ${label[r.state] || r.state}`)));
     }
 
-    theadRow.replaceChildren(...['#', 'Callsign', 'Name / location', 'Check-in type', 'In', 'Turn', ncs ? 'Actions' : null]
+    theadRow.replaceChildren(...['#', 'Callsign', 'Name / location', 'Check-in type', 'In', 'Turn', ncs ? 'Actions' : null, 'Notes']
       .filter(Boolean).map((c) => h('th', { scope: 'col' }, c)));
-    tbody.replaceChildren(...(s.entries.length ? s.entries.map((e, i) => entryRow(e, i, n.talking))
-      : [h('tr', {}, h('td', { colspan: ncs ? '7' : '6', class: 'empty' }, ncs ? 'No stations yet. Add the first one above.' : 'No stations checked in yet.'))]));
+    renderRoster(s.entries, n.talking);
   }
 
   let refreshing = false; let again = false;
@@ -686,6 +771,7 @@ function viewLive(app, id, st) {
     chatreload: () => { reloadChat = true; st.chat = []; refresh(); },
     watch: (d) => { watching.textContent = d.n; },
     closed: () => { toast('Net control closed the net.'); route(); },
+    deleted: () => { rows.forEach((r, k) => forget(k, r)); toast('An admin deleted this net.'); go(BASE + '/'); },
   });
   const onKey = (e) => { if (e.key === 'Escape' && chat.classList.contains('open')) toggleChat(false); };
   document.addEventListener('keydown', onKey);
@@ -789,7 +875,7 @@ async function viewAdmin(app) {
       return h('tr', {},
         h('th', { scope: 'row' }, h('span', { class: 'call' }, u.callsign)),
         h('td', {}, u.name),
-        h('td', {}, u.is_admin ? h('span', { class: 'b b-ncs', style: 'font-size:11px;padding:1px 8px' }, 'Admin') : 'Operator'),
+        h('td', {}, u.is_admin ? h('span', { class: 'b b-ncs', style: 'font-size:11px;padding:1px 8px' }, 'Admin') : 'Net control'),
         h('td', {}, u.disabled ? h('span', { class: 'err' }, 'Disabled') : u.must_change ? h('span', { class: 'sub' }, 'Temp password') : h('span', { class: 'ok' }, 'Active')),
         h('td', { class: 'mono' }, u.nets),
         h('td', {}, fmtDate(u.created)),
@@ -797,7 +883,7 @@ async function viewAdmin(app) {
           h('button', { class: 'btn', onclick: doA('reset', `Reset ${u.callsign}'s password? They'll get a temporary one from you.`) }, 'Reset password'),
           self ? null : u.disabled ? h('button', { class: 'btn', onclick: doA('enable') }, 'Enable')
             : h('button', { class: 'btn btn-danger', onclick: doA('disable', `Disable ${u.callsign}? They are signed out and can't sign in.`) }, 'Disable'),
-          self ? null : u.is_admin ? h('button', { class: 'btn', onclick: doA('unadmin') }, 'Remove admin') : h('button', { class: 'btn', onclick: doA('admin', `Make ${u.callsign} an admin?`) }, 'Make admin'))));
+          self ? null : u.is_admin ? h('button', { class: 'btn', onclick: doA('unadmin') }, 'Remove admin') : h('button', { class: 'btn', onclick: doA('admin', `Make ${u.callsign} an admin? They will be able to delete nets and manage accounts.`) }, 'Make admin'))));
     }));
   }
   function showTemp(call, pw) {
@@ -811,6 +897,8 @@ async function viewAdmin(app) {
   const aBtn = h('button', { class: 'btn btn-amber', type: 'submit' }, 'Add account');
   app.replaceChildren(h('div', { class: 'page narrow stack' },
     h('h1', { style: 'font-size:24px' }, 'Accounts'),
+    h('p', { class: 'sub', style: 'margin:0' }, h('b', {}, 'Net control'), ' can start nets and manage the roster of their own nets. ',
+      h('b', {}, 'Admin'), ' can also manage any net, delete nets, remove stations from past logs, and manage accounts.'),
     out,
     h('section', { class: 'card', style: 'overflow:hidden' }, h('div', { class: 'tbl-wrap' }, h('table', { class: 't' },
       h('thead', {}, h('tr', {}, ['Callsign', 'Name', 'Role', 'Status', 'Nets run', 'Joined', 'Actions'].map((c) => h('th', { scope: 'col' }, c)))), tbody))),

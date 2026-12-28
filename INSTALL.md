@@ -84,6 +84,7 @@ From then on:
 
 - Operators with a US license can register themselves. The app checks that the callsign is licensed, but can't check that the person owns it.
 - Add everyone else, including operators outside the US, from the **Admin** page.
+- Every account can start nets. To let someone delete nets and manage accounts too, choose **Make admin** beside their callsign on the **Admin** page.
 
 ## 7. Check that it works
 
